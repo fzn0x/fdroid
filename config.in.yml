@@ -1,5 +1,7 @@
 # fdroidserver's settings: build.sh copies this to config.yml.
-repo_url: https://fzn0x.github.io/fdroid/repo
+# MixMusic's website answers there with Pages' files, and Pages has them at the mirror.
+repo_url: https://mixmusic.functionx.dev/fdroid/repo
+mirrors: [https://fzn0x.github.io/fdroid]
 repo_name: MixMusic
 repo_description: MixMusic for Android phones and tablets, from its own releases.
 repo_icon: icon.png
