@@ -1,0 +1,6 @@
+NonFreeComp:
+  name: Non-Free Components
+  description: This app contains a component that is not free software.
+NonFreeNet:
+  name: Non-Free Network Services
+  description: This app promotes or depends on a network service that is not free.

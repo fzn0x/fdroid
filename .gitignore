@@ -1,0 +1,9 @@
+# What build.sh makes.
+/repo/
+/site/
+/tmp/
+/metadata/
+/config.yml
+/keystore.p12
+/releases.txt
+/icon.png

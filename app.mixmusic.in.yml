@@ -1,0 +1,11 @@
+# What F-Droid tells of MixMusic beside its listing: build.sh adds the versions.
+Categories: [Multimedia]
+License: MIT
+SourceCode: https://github.com/fzn0x/mixmusic
+IssueTracker: https://github.com/fzn0x/mixmusic/issues
+Changelog: https://github.com/fzn0x/mixmusic/releases
+# The certificate MixMusic's releases are signed with. fdroidserver refuses an APK of any other.
+AllowedAPKSigningKeys: 874a33d6d172df62a8a5be8bbbf77a5f3560206c12987114c017a1bc1ab43fa4
+AntiFeatures:
+  NonFreeNet:
+    en-US: YouTube Music and Spotify are not free network services.
