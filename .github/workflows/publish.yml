@@ -1,0 +1,161 @@
+name: Publish
+
+# Publishes MixMusic's last releases as an F-Droid repository, on Pages. It
+# looks for a new release every hour, so MixMusic's own workflow needs no
+# token for this repository. To publish at once:
+#
+#   gh workflow run publish.yml -R fzn0x/fdroid
+#
+# A pull request builds it all the same, signed with a key made for that run,
+# and publishes nothing: the real key is for main alone.
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: [README.md, published.txt]
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.look.outputs.build }}
+      publish: ${{ steps.look.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Look for a new release
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./releases.sh > releases.txt
+          cat releases.txt
+          # What listeners paste is the key's.
+          grep -q "fingerprint=$(tr -d : < fingerprint.txt)$" README.md || { echo "::error::README.md's address isn't fingerprint.txt's"; exit 1; }
+          build=true publish=true
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            publish=false
+          elif [ "$GITHUB_EVENT_NAME" = schedule ] && cmp -s releases.txt published.txt; then
+            echo "Published already"
+            build=false publish=false
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.look.outputs.build == 'true'
+        with:
+          name: releases
+          path: releases.txt
+          retention-days: 1
+
+  build:
+    needs: look
+    if: needs.look.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The environment signing is for main alone.
+    environment: ${{ needs.look.outputs.publish == 'true' && 'signing' || 'dry-run' }}
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: releases
+      # Four of the packages are source alone. pip would build them with
+      # whatever PyPI has that day, so what builds them is pinned as well.
+      - name: Install fdroidserver
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          pip="$RUNNER_TEMP/venv/bin/pip"
+          "$pip" install --quiet --require-hashes --only-binary :all: -r build-requirements.txt
+          "$pip" install --quiet --require-hashes --no-build-isolation -r requirements.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -name '[0-9]*' | sort -V | tail -1 >> "$GITHUB_PATH"
+      - name: Make a key for this run alone
+        if: needs.look.outputs.publish != 'true'
+        run: |
+          FDROID_KEYSTORE_PASSWORD=$(openssl rand -hex 16)
+          echo "FDROID_KEYSTORE_PASSWORD=$FDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          export FDROID_KEYSTORE_PASSWORD
+          keytool -genkeypair -storetype PKCS12 -keystore keystore.p12 -alias repo -keyalg RSA -keysize 4096 \
+            -validity 2 -dname "CN=A key for one run" -storepass:env FDROID_KEYSTORE_PASSWORD
+          ./build.sh
+      - name: Build the repository
+        if: needs.look.outputs.publish == 'true'
+        env:
+          FDROID_KEYSTORE: ${{ secrets.FDROID_KEYSTORE }}
+          FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+        run: |
+          # -i: PowerShell's pipe can end it with a line end of its own.
+          base64 -di <<< "$FDROID_KEYSTORE" > keystore.p12
+          unset FDROID_KEYSTORE
+          # The key listeners trust, or none.
+          print=$(keytool -J-Duser.language=en -list -v -keystore keystore.p12 -alias repo -storepass:env FDROID_KEYSTORE_PASSWORD |
+            sed -n 's/^.*SHA256: \([0-9A-F:]*\)$/\1/p' | head -1)
+          [ "$print" = "$(cat fingerprint.txt)" ] || { echo "::error::the key is $print, not fingerprint.txt's"; exit 1; }
+          ./build.sh
+      - name: Remove the key
+        if: always()
+        run: rm -f keystore.p12
+      - uses: actions/upload-pages-artifact@v5
+        if: needs.look.outputs.publish == 'true'
+        with:
+          path: site
+          retention-days: 1
+
+  deploy:
+    needs: [look, build]
+    if: needs.look.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deploy
+
+  # What is published, so that the next hour's look finds nothing new. GitHub
+  # also stops the hourly look of a repository without a commit for 60 days.
+  record:
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main # not this run's commit, which may be behind by now
+      - uses: actions/download-artifact@v8
+        with:
+          name: releases
+          path: ${{ runner.temp }}
+      - run: |
+          mv "$RUNNER_TEMP/releases.txt" published.txt
+          git add published.txt
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: published $(head -1 published.txt | cut -d' ' -f1)"
+          git push
