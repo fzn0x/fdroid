@@ -66,13 +66,14 @@ want=$(sed 's/^v//; s/ .*//' releases.txt | sort -V | paste -sd' ')
 got=$(jq -r '.packages["app.mixmusic"].versions[].manifest.versionName' repo/index-v2.json | sort -V | paste -sd' ')
 [ "$got" = "$want" ] || { echo "::error::the index has '$got', not '$want'"; exit 1; }
 jq -e --argjson discord "$discord" '
-  .repo.address == "https://fzn0x.github.io/fdroid/repo"
+  .repo.address == "https://mixmusic.functionx.dev/fdroid/repo"
+  and [.repo.mirrors[].url] == [.repo.address, "https://fzn0x.github.io/fdroid/repo"]
   and (.packages | keys) == ["app.mixmusic"]
   and (.packages["app.mixmusic"] | (.metadata.name | length) > 1
     and (.versions | all(.releaseChannels == null
       and (.antiFeatures | has("NonFreeNet"))
       and ((.antiFeatures | has("NonFreeComp")) == (.manifest.versionCode >= $discord)))))' repo/index-v2.json > /dev/null ||
-  { echo "::error::the index isn't as it should be"; jq '.repo.address, .packages["app.mixmusic"].versions' repo/index-v2.json; exit 1; }
+  { echo "::error::the index isn't as it should be"; jq '.repo.address, .repo.mirrors, .packages["app.mixmusic"].versions' repo/index-v2.json; exit 1; }
 # fdroidserver only warns when Java doesn't sign the old index.
 for f in entry.jar index-v1.jar; do
   jar tf "repo/$f" | grep '^META-INF/.*\.RSA$' > /dev/null || { echo "::error::$f isn't signed"; exit 1; }
