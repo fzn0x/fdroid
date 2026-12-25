@@ -3,7 +3,7 @@ repo_url: https://fzn0x.github.io/fdroid/repo
 repo_name: MixMusic
 repo_description: MixMusic for Android phones and tablets, from its own releases.
 repo_icon: icon.png
-# Pages holds 1 GB, and an APK takes 108 MB: only the last releases, and no archive.
+# Pages holds 1 GB, and an APK takes 80 to 220 MB: only the last releases, and no archive.
 archive_older: 0
 repo_keyalias: repo
 keystore: keystore.p12

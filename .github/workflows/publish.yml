@@ -23,15 +23,14 @@ concurrency:
   group: ${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
 
 jobs:
-  build:
+  look:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
+      build: ${{ steps.look.outputs.build }}
       publish: ${{ steps.look.outputs.publish }}
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -39,31 +38,58 @@ jobs:
       - name: Look for a new release
         id: look
         env:
-          HAS_KEY: ${{ secrets.FDROID_KEYSTORE != '' && secrets.FDROID_KEYSTORE_PASSWORD != '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           ./releases.sh > releases.txt
           cat releases.txt
+          # What listeners paste is the key's.
+          grep -q "fingerprint=$(tr -d : < fingerprint.txt)$" README.md || { echo "::error::README.md's address isn't fingerprint.txt's"; exit 1; }
           build=true publish=true
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
             publish=false
-          elif [ "$GITHUB_REF" != refs/heads/main ] || [ "$HAS_KEY" != true ]; then
-            echo "::notice::Nothing is published: it takes main, and the secrets FDROID_KEYSTORE and FDROID_KEYSTORE_PASSWORD"
-            build=false publish=false
           elif [ "$GITHUB_EVENT_NAME" = schedule ] && cmp -s releases.txt published.txt; then
             echo "Published already"
             build=false publish=false
           fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
-      - name: Install fdroidserver
+      - uses: actions/upload-artifact@v7
         if: steps.look.outputs.build == 'true'
+        with:
+          name: releases
+          path: releases.txt
+          retention-days: 1
+
+  build:
+    needs: look
+    if: needs.look.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The environment signing is for main alone.
+    environment: ${{ needs.look.outputs.publish == 'true' && 'signing' || 'dry-run' }}
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: releases
+      # Four of the packages are source alone. pip would build them with
+      # whatever PyPI has that day, so what builds them is pinned as well.
+      - name: Install fdroidserver
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes -r requirements.txt
+          pip="$RUNNER_TEMP/venv/bin/pip"
+          "$pip" install --quiet --require-hashes --only-binary :all: -r build-requirements.txt
+          "$pip" install --quiet --require-hashes --no-build-isolation -r requirements.txt
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -name '[0-9]*' | sort -V | tail -1 >> "$GITHUB_PATH"
       - name: Make a key for this run alone
-        if: steps.look.outputs.build == 'true' && steps.look.outputs.publish != 'true'
+        if: needs.look.outputs.publish != 'true'
         run: |
           FDROID_KEYSTORE_PASSWORD=$(openssl rand -hex 16)
           echo "FDROID_KEYSTORE_PASSWORD=$FDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
@@ -72,7 +98,7 @@ jobs:
             -validity 2 -dname "CN=A key for one run" -storepass:env FDROID_KEYSTORE_PASSWORD
           ./build.sh
       - name: Build the repository
-        if: steps.look.outputs.publish == 'true'
+        if: needs.look.outputs.publish == 'true'
         env:
           FDROID_KEYSTORE: ${{ secrets.FDROID_KEYSTORE }}
           FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
@@ -89,20 +115,14 @@ jobs:
         if: always()
         run: rm -f keystore.p12
       - uses: actions/upload-pages-artifact@v5
-        if: steps.look.outputs.publish == 'true'
+        if: needs.look.outputs.publish == 'true'
         with:
           path: site
           retention-days: 1
-      - uses: actions/upload-artifact@v7
-        if: steps.look.outputs.publish == 'true'
-        with:
-          name: releases
-          path: releases.txt
-          retention-days: 1
 
   deploy:
-    needs: build
-    if: needs.build.outputs.publish == 'true'
+    needs: [look, build]
+    if: needs.look.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -125,6 +145,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: main # not this run's commit, which may be behind by now
       - uses: actions/download-artifact@v8
         with:
           name: releases

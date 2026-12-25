@@ -13,14 +13,14 @@ mkdir -p repo tmp metadata/app.mixmusic site
 cp config.in.yml config.yml
 chmod 600 config.yml keystore.p12
 mapfile -t releases < releases.txt
-[ "${#releases[@]}" -gt 0 ] || { echo "::error::MixMusic has no release with an APK"; exit 1; }
+[ "${#releases[@]}" -gt 0 ] || { echo "::error::releases.txt is empty"; exit 1; }
 
-# The APKs, as their releases' SHA256SUMS have them.
+# The APKs, as GitHub and their releases' SHA256SUMS have them.
 for release in "${releases[@]}"; do
-  read -r tag published <<< "$release"
+  read -r tag published digest <<< "$release"
   apk=mixmusic-${tag#v}-android.apk
   gh release download "$tag" -R "$app" -p "$apk" -p SHA256SUMS -D "tmp/$tag"
-  (cd "tmp/$tag" && awk -v apk="$apk" '$2 == apk || $2 == "*" apk' SHA256SUMS > sum && [ -s sum ] && sha256sum -c sum)
+  (cd "tmp/$tag" && awk -v apk="$apk" '$2 == apk || $2 == "*" apk' SHA256SUMS > sum && [ -s sum ] && sha256sum -c sum && echo "${digest#sha256:}  $apk" | sha256sum -c)
   mv "tmp/$tag/$apk" repo/
   # Its time is the day F-Droid shows the version was added.
   touch -d "$published" "repo/$apk"
@@ -33,6 +33,8 @@ for ref in "$newest" main; do
   tar -xzf tmp/source.tar.gz -C metadata/app.mixmusic --strip-components=4 --wildcards '*/fastlane/metadata/android/*' 2> /dev/null || true
   [ -d metadata/app.mixmusic/en-US ] && break
 done
+# A link could show a file of this machine as MixMusic's text.
+find metadata -type l -delete
 [ -d metadata/app.mixmusic/en-US ] || { echo "::error::no store listing in $app"; exit 1; }
 cp metadata/app.mixmusic/en-US/images/icon.png icon.png
 
@@ -43,7 +45,7 @@ cp metadata/app.mixmusic/en-US/images/icon.png icon.png
   for ((i = ${#releases[@]} - 1; i >= 0; i--)); do
     tag=${releases[i]%% *}
     read -r id code name < <(aapt2 dump badging "repo/mixmusic-${tag#v}-android.apk" |
-      sed -n "s/^package: name='\([^']*\)' versionCode='\([0-9]*\)' versionName='\([^']*\)'.*/\1 \2 \3/p")
+      sed -n "s/^package: name='\([^']*\)' versionCode='\([0-9]*\)' versionName='\([^']*\)'.*/\1 \2 \3/p") || true
     [ "$id $name" = "app.mixmusic ${tag#v}" ] || { echo "::error::the APK of $tag is $id $name" >&2; exit 1; }
     echo "  - versionName: $name"
     echo "    versionCode: $code"
@@ -71,7 +73,10 @@ jq -e --argjson discord "$discord" '
       and (.antiFeatures | has("NonFreeNet"))
       and ((.antiFeatures | has("NonFreeComp")) == (.manifest.versionCode >= $discord)))))' repo/index-v2.json > /dev/null ||
   { echo "::error::the index isn't as it should be"; jq '.repo.address, .packages["app.mixmusic"].versions' repo/index-v2.json; exit 1; }
-for f in entry.jar index-v1.jar; do [ -s "repo/$f" ] || { echo "::error::no $f"; exit 1; }; done
+# fdroidserver only warns when Java doesn't sign the old index.
+for f in entry.jar index-v1.jar; do
+  jar tf "repo/$f" | grep '^META-INF/.*\.RSA$' > /dev/null || { echo "::error::$f isn't signed"; exit 1; }
+done
 
 # The builds' logs aren't for anybody.
 rm -rf repo/status
